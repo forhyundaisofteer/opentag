@@ -2,6 +2,13 @@
 
 ESP32 보드에 OpenTag 펌웨어를 올리면, Apple AirTag처럼 Bluetooth 기반으로 위치 추적을 할 수 있습니다.
 
+### 시연 영상
+
+| 영상 | 링크 |
+|------|------|
+| [![펌웨어 설치](https://img.youtube.com/vi/STZJIw898H4/0.jpg)](https://youtube.com/shorts/STZJIw898H4) | [펌웨어 설치 과정](https://youtube.com/shorts/STZJIw898H4) |
+| [![위치 추적](https://img.youtube.com/vi/-q2eWi_Zka8/0.jpg)](https://youtu.be/-q2eWi_Zka8) | [위치 추적 결과](https://youtu.be/-q2eWi_Zka8) |
+
 ### 작동 원리
 
 1. ESP32가 BLE 신호를 송출
