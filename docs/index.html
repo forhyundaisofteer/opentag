@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenTag Web Flasher</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #e2e8f0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .container {
+      max-width: 480px;
+      padding: 2rem;
+      text-align: center;
+    }
+    h1 {
+      font-size: 2rem;
+      margin-bottom: 0.5rem;
+      color: #f8fafc;
+    }
+    .subtitle {
+      color: #94a3b8;
+      margin-bottom: 2rem;
+    }
+    .btn {
+      color: white;
+      border: none;
+      padding: 0.875rem 2rem;
+      font-size: 1.125rem;
+      border-radius: 0.5rem;
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.2s;
+    }
+    .btn-primary { background: #3b82f6; }
+    .btn-primary:hover { background: #2563eb; }
+    .btn-primary:disabled { background: #475569; cursor: not-allowed; }
+    .btn-download { background: #10b981; margin-bottom: 1rem; }
+    .btn-download:hover { background: #059669; }
+    esp-web-install-button { display: block; margin: 1rem 0; }
+    esp-web-install-button button {
+      background: #3b82f6;
+      color: white;
+      border: none;
+      padding: 0.875rem 2rem;
+      font-size: 1.125rem;
+      border-radius: 0.5rem;
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.2s;
+    }
+    esp-web-install-button button:hover { background: #2563eb; }
+    .status {
+      margin: 1.5rem 0;
+      padding: 1rem;
+      background: #1e293b;
+      border-radius: 0.5rem;
+      font-size: 0.95rem;
+      line-height: 1.6;
+    }
+    .status.error { border: 1px solid #ef4444; color: #fca5a5; }
+    .status.success { border: 1px solid #10b981; color: #6ee7b7; }
+    .hint {
+      font-size: 0.8rem;
+      color: #f59e0b;
+      margin: 0.5rem 0 1.5rem;
+    }
+    .steps {
+      text-align: left;
+      background: #1e293b;
+      border-radius: 0.75rem;
+      padding: 1.5rem;
+      margin-top: 2rem;
+    }
+    .steps h2 {
+      font-size: 1rem;
+      margin-bottom: 1rem;
+      color: #f8fafc;
+    }
+    .steps ol { padding-left: 1.25rem; }
+    .steps li {
+      margin-bottom: 0.5rem;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+    .notice {
+      margin-top: 1.5rem;
+      font-size: 0.875rem;
+      color: #64748b;
+    }
+    #phase2 { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>OpenTag</h1>
+    <p class="subtitle">ESP32 BLE Tracker</p>
+
+    <!-- Phase 1: Generate keys -->
+    <div id="phase1">
+      <button class="btn btn-primary" id="startBtn">펌웨어 설치</button>
+    </div>
+
+    <!-- Phase 2: Download + Flash -->
+    <div id="phase2">
+      <div class="status" id="statusBox"></div>
+
+      <div id="actions" style="display:none">
+        <esp-web-install-button id="espInstall">
+          <button slot="activate">1. ESP32에 플래시</button>
+          <span slot="unsupported">이 브라우저는 Web Serial을 지원하지 않습니다. Chrome 또는 Edge를 사용하세요.</span>
+        </esp-web-install-button>
+
+        <button class="btn btn-download" id="downloadBtn">2. devices.json 다운로드</button>
+      </div>
+    </div>
+
+    <div class="steps">
+      <h2>사용법</h2>
+      <ol>
+        <li>ESP32를 USB로 컴퓨터에 연결합니다.</li>
+        <li>펌웨어 설치 버튼을 클릭합니다.</li>
+        <li>시리얼 포트 선택 후, BOOT 버튼을 눌러 다운로드 모드로 전환합니다.</li>
+        <li>플래시 완료 후, devices.json을 다운로드합니다.</li>
+        <li>macless-haystack에서 devices.json을 import합니다.</li>
+      </ol>
+    </div>
+  </div>
+
+  <script type="module">
+    let EC;
+    try {
+      const elliptic = await import('https://esm.sh/elliptic@6.6.1');
+      EC = elliptic.default.ec || elliptic.ec;
+    } catch (e) {
+      console.error('Failed to load elliptic:', e);
+      document.getElementById('statusBox').textContent = '라이브러리 로드 실패. 인터넷 연결을 확인하세요.';
+      document.getElementById('statusBox').className = 'status error';
+      document.getElementById('phase1').style.display = 'none';
+      document.getElementById('phase2').style.display = 'block';
+    }
+
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xEDB88320 : 0);
+      crcTable[i] = c;
+    }
+
+    function nvsCrc32(data, init = 0xFFFFFFFF) {
+      let crc = (init ^ 0xFFFFFFFF) >>> 0;
+      for (let i = 0; i < data.length; i++) {
+        crc = crcTable[(crc ^ data[i]) & 0xFF] ^ (crc >>> 8);
+      }
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    // ======================== NVS Binary Generator ========================
+    // Generates ESP-IDF NVS V2 partition with BLOB_DATA + BLOB_IDX entries
+    function buildNVSBinary(keys) {
+      const PAGE_SIZE = 4096;
+      const TOTAL_SIZE = 0x6000; // 24 KB
+      const ENTRY_SIZE = 32;
+      const ENTRIES_PER_PAGE = 126;
+      const HEADER_SIZE = 32;
+      const BITMAP_SIZE = 32;
+      const NAMESPACE = 'opentag_keys';
+
+      const nvs = new Uint8Array(TOTAL_SIZE);
+      nvs.fill(0xFF);
+      const view = new DataView(nvs.buffer);
+
+      let pageNum = 0;
+      let entryIdx = 0;
+      let seqNo = 0;
+
+      function pageOff() { return pageNum * PAGE_SIZE; }
+      function entryOff(i) { return pageOff() + HEADER_SIZE + BITMAP_SIZE + i * ENTRY_SIZE; }
+
+      function writePageHeader() {
+        const off = pageOff();
+        view.setUint32(off, 0xFFFFFFFE, true);    // ACTIVE
+        view.setUint32(off + 4, seqNo, true);     // seq number
+        nvs[off + 8] = 0xFE;                      // NVS version
+        // bytes 9-27: 0xFF (already set)
+        view.setUint32(off + 28, nvsCrc32(nvs.subarray(off + 4, off + 28)), true);
+      }
+
+      function markWritten(idx) {
+        const bitmapOff = pageOff() + HEADER_SIZE;
+        const bytePos = Math.floor(idx / 4);
+        const bitPos = (idx % 4) * 2;
+        nvs[bitmapOff + bytePos] &= ~(1 << bitPos); // 11 -> 10
+      }
+
+      function writeKeyName(off, name, maxLen) {
+        for (let i = 0; i < maxLen; i++) {
+          nvs[off + i] = i < name.length ? name.charCodeAt(i) : 0;
+        }
+      }
+
+      // Compute entry CRC: over bytes [0:4] + [8:32] (skipping CRC field at [4:8])
+      function entryCrc(off) {
+        let crc = nvsCrc32(nvs.subarray(off, off + 4));
+        return nvsCrc32(nvs.subarray(off + 8, off + 32), crc);
+      }
+
+      function nextPage() {
+        pageNum++;
+        seqNo++;
+        entryIdx = 0;
+        writePageHeader();
+      }
+
+      function ensureSpace(needed) {
+        if (entryIdx + needed > ENTRIES_PER_PAGE) nextPage();
+      }
+
+      // Init first page
+      writePageHeader();
+
+      // Namespace entry (type U8 = 0x01)
+      {
+        const off = entryOff(entryIdx);
+        nvs[off + 0] = 0;      // ns_index = 0 (namespace entry)
+        nvs[off + 1] = 0x01;   // type = U8
+        nvs[off + 2] = 1;      // span = 1
+        nvs[off + 3] = 0xFF;   // chunk_index
+        writeKeyName(off + 8, NAMESPACE, 16);
+        nvs[off + 24] = 1;     // data: namespace gets index 1
+        // bytes 25-31 stay 0xFF
+        view.setUint32(off + 4, entryCrc(off), true);
+        markWritten(entryIdx);
+        entryIdx++;
+      }
+
+      // V2 blob entries: BLOB_DATA (0x42) + BLOB_IDX (0x48) for each key
+      for (let i = 0; i < keys.length; i++) {
+        const blobData = new Uint8Array(56);
+        blobData.set(keys[i].x, 0);
+        blobData.set(keys[i].y, 28);
+
+        const dataSpan = 1 + Math.ceil(blobData.length / ENTRY_SIZE); // 3
+        const totalEntries = dataSpan + 1; // +1 for BLOB_IDX
+
+        ensureSpace(totalEntries);
+
+        const keyName = 'k' + String(i).padStart(3, '0');
+        const blobDataCrc = nvsCrc32(blobData);
+
+        // --- BLOB_DATA entry (type 0x42) ---
+        const bdOff = entryOff(entryIdx);
+        nvs[bdOff + 0] = 1;      // ns_index = 1
+        nvs[bdOff + 1] = 0x42;   // type = BLOB_DATA
+        nvs[bdOff + 2] = dataSpan;
+        nvs[bdOff + 3] = 0;      // chunk_index = 0
+        writeKeyName(bdOff + 8, keyName, 16);
+        // data: uint16 size + uint16 rsv(0xFFFF) + uint32 dataCrc
+        view.setUint16(bdOff + 24, blobData.length, true);
+        // bytes 26-27 stay 0xFF (reserved)
+        view.setUint32(bdOff + 28, blobDataCrc, true);
+
+        // Write blob data in subsequent entries (padding stays 0xFF)
+        for (let d = 0; d < dataSpan - 1; d++) {
+          const dOff = entryOff(entryIdx + 1 + d);
+          const start = d * ENTRY_SIZE;
+          const end = Math.min(start + ENTRY_SIZE, blobData.length);
+          for (let j = start; j < end; j++) nvs[dOff + j - start] = blobData[j];
+          // remaining bytes stay 0xFF
+        }
+
+        // BLOB_DATA CRC: only entry header (no subsequent data)
+        view.setUint32(bdOff + 4, entryCrc(bdOff), true);
+        for (let s = 0; s < dataSpan; s++) markWritten(entryIdx + s);
+        entryIdx += dataSpan;
+
+        // --- BLOB_IDX entry (type 0x48) ---
+        const biOff = entryOff(entryIdx);
+        nvs[biOff + 0] = 1;      // ns_index = 1
+        nvs[biOff + 1] = 0x48;   // type = BLOB_IDX
+        nvs[biOff + 2] = 1;      // span = 1
+        nvs[biOff + 3] = 0xFF;   // chunk_index
+        writeKeyName(biOff + 8, keyName, 16);
+        // data: uint32 total_size + uint8 chunkCount + uint8 chunkStart + uint16 rsv
+        view.setUint32(biOff + 24, blobData.length, true);
+        nvs[biOff + 28] = 1;     // chunkCount = 1
+        nvs[biOff + 29] = 0;     // chunkStart = 0
+        // bytes 30-31 stay 0xFF
+
+        view.setUint32(biOff + 4, entryCrc(biOff), true);
+        markWritten(entryIdx);
+        entryIdx++;
+      }
+
+      return nvs;
+    }
+
+    // ======================== Key Generation ========================
+    function generateKeys(count) {
+      const ec = new EC('p224');
+      const keys = [];
+      for (let i = 0; i < count; i++) {
+        const kp = ec.genKeyPair();
+        const pub = kp.getPublic();
+        // Get 28-byte big-endian coordinates
+        const x = new Uint8Array(pub.getX().toArray('be', 28));
+        const y = new Uint8Array(pub.getY().toArray('be', 28));
+        const priv = new Uint8Array(kp.getPrivate().toArray('be', 28));
+        keys.push({ priv, x, y });
+      }
+      return keys;
+    }
+
+    // ======================== devices.json ========================
+    function createDevicesJSON(keys) {
+      return keys.map((k, i) => ({
+        id: i,
+        name: 'OpenTag-' + String(i).padStart(3, '0'),
+        privateKey: uint8ToBase64(k.priv),
+        icon: 'mappin',
+        colorComponents: [0.0, 0.47, 0.88, 1.0],
+        isActive: true,
+        additionalKeys: [],
+      }));
+    }
+
+    function uint8ToBase64(u8) {
+      let bin = '';
+      for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+      return btoa(bin);
+    }
+
+    // ======================== UI ========================
+    const statusBox = document.getElementById('statusBox');
+    const phase1 = document.getElementById('phase1');
+    const phase2 = document.getElementById('phase2');
+    const actions = document.getElementById('actions');
+    let devicesJsonStr = null;
+
+    function setStatus(msg, cls) {
+      statusBox.textContent = msg;
+      statusBox.className = 'status' + (cls ? ' ' + cls : '');
+    }
+
+    document.getElementById('startBtn').addEventListener('click', async () => {
+      phase1.style.display = 'none';
+      phase2.style.display = 'block';
+
+      try {
+        setStatus('P-224 키 100개 생성 중...');
+        await new Promise(r => setTimeout(r, 50));
+
+        const keys = generateKeys(100);
+
+        setStatus('NVS 파티션 바이너리 생성 중...');
+        await new Promise(r => setTimeout(r, 50));
+
+        const nvsBinary = buildNVSBinary(keys);
+
+        // Create devices.json (keep in memory for later download)
+        const devices = createDevicesJSON(keys);
+        devicesJsonStr = JSON.stringify(devices, null, 2);
+
+        // Create dynamic manifest with NVS included
+        const nvsBlob = new Blob([nvsBinary], { type: 'application/octet-stream' });
+        const nvsUrl = URL.createObjectURL(nvsBlob);
+
+        const baseUrl = new URL('.', window.location.href).href;
+        const manifest = {
+          name: 'OpenTag',
+          version: '1.0.0',
+          new_install_prompt_erase: true,
+          builds: [{
+            chipFamily: 'ESP32',
+            parts: [
+              { path: baseUrl + 'firmware/bootloader.bin', offset: 4096 },
+              { path: baseUrl + 'firmware/partition-table.bin', offset: 32768 },
+              { path: nvsUrl, offset: 0x9000 },
+              { path: baseUrl + 'firmware/opentag.bin', offset: 65536 },
+            ],
+          }],
+        };
+
+        const manifestBlob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+        const manifestUrl = URL.createObjectURL(manifestBlob);
+
+        document.getElementById('espInstall').setAttribute('manifest', manifestUrl);
+
+        setStatus('키 생성 완료! 순서대로 진행하세요.', 'success');
+        actions.style.display = 'block';
+
+      } catch (e) {
+        setStatus('오류: ' + e.message, 'error');
+        console.error(e);
+      }
+    });
+
+    document.getElementById('downloadBtn').addEventListener('click', () => {
+      if (!devicesJsonStr) return;
+      const blob = new Blob([devicesJsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'devices.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>

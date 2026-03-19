@@ -1,0 +1,38 @@
+menu "OpenTag Configuration"
+
+    config OPENTAG_ADV_DURATION_MS
+        int "BLE advertisement duration (ms)"
+        default 2000
+        range 500 10000
+        help
+            How long the device broadcasts per wake cycle.
+
+    config OPENTAG_SLEEP_DURATION_S
+        int "Deep sleep duration (seconds)"
+        default 58
+        range 10 3600
+        help
+            How long the device deep-sleeps between advertisement bursts.
+            Total cycle = ADV_DURATION + SLEEP_DURATION ≈ 60 s.
+
+    config OPENTAG_KEY_ROTATION_INTERVAL_MIN
+        int "Key rotation interval (minutes)"
+        default 15
+        range 1 1440
+        help
+            How often the advertisement public key rotates.
+
+    config OPENTAG_MAX_KEYS
+        int "Maximum pre-generated keys stored in NVS"
+        default 100
+        range 1 200
+        help
+            Number of P-224 public keys provisioned via nvs_partition_generator.
+            Keys are cycled through in order; after MAX_KEYS epochs the index
+            wraps around to 0.
+
+    config OPENTAG_NVS_NAMESPACE
+        string "NVS namespace for key storage"
+        default "opentag_keys"
+
+endmenu
